@@ -1,0 +1,32 @@
+# Build directory
+build/
+cmake-build-*/
+
+# Compiled binaries
+*.o
+*.so
+*.a
+lwbackup
+
+# CMake
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+Makefile
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Logs
+*.log
+
+# Backups
+*.tar.gz
+*.json
+
+# Config (may contain sensitive data)
+config/app.conf.local

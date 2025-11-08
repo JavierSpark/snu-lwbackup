@@ -1,0 +1,95 @@
+#!/bin/bash
+#
+# LWBackup Restore Wrapper Script for Systemd Service
+# This script is called by systemd to perform MySQL restore operations
+#
+
+set -e
+
+# Configuration
+LWBACKUP_BIN="/usr/local/bin/lwbackup"
+CONFIG_FILE="/etc/lwbackup/app.conf"
+DEFAULT_BACKUP_DIR="/home/spark/Documents/Dev/LWBStorage"
+
+# Get backup name from systemd instance parameter
+BACKUP_NAME="$1"
+
+if [ -z "$BACKUP_NAME" ]; then
+    echo "Error: No backup name provided"
+    echo "Usage: systemctl start lwbackup-restore@<backup-name>"
+    exit 1
+fi
+
+echo "LWBackup Restore Service"
+echo "Backup name: $BACKUP_NAME"
+echo "Started at: $(date)"
+
+# Load configuration if available
+if [ -f "$CONFIG_FILE" ]; then
+    echo "Loading configuration from: $CONFIG_FILE"
+    source "$CONFIG_FILE"
+    BACKUP_DIR="${BACKUP_DIR:-$DEFAULT_BACKUP_DIR}"
+else
+    echo "Configuration file not found, using defaults"
+    BACKUP_DIR="$DEFAULT_BACKUP_DIR"
+fi
+
+# Search for backup JSON file in multiple locations
+BACKUP_JSON=""
+
+# Location 1: Backup directory with backup name
+if [ -f "$BACKUP_DIR/Backups/$BACKUP_NAME/${BACKUP_NAME}.json" ]; then
+    BACKUP_JSON="$BACKUP_DIR/Backups/$BACKUP_NAME/${BACKUP_NAME}.json"
+fi
+
+# Location 2: Root of backup directory
+if [ -z "$BACKUP_JSON" ] && [ -f "$BACKUP_DIR/${BACKUP_NAME}.json" ]; then
+    BACKUP_JSON="$BACKUP_DIR/${BACKUP_NAME}.json"
+fi
+
+# Location 3: Dev directory (for testing)
+if [ -z "$BACKUP_JSON" ] && [ -f "/home/spark/Documents/Dev/lwbackupcpp/${BACKUP_NAME}.json" ]; then
+    BACKUP_JSON="/home/spark/Documents/Dev/lwbackupcpp/${BACKUP_NAME}.json"
+fi
+
+# Location 4: Absolute path if provided
+if [ -z "$BACKUP_JSON" ] && [ -f "$BACKUP_NAME" ]; then
+    BACKUP_JSON="$BACKUP_NAME"
+fi
+
+if [ -z "$BACKUP_JSON" ]; then
+    echo "Error: Backup JSON file not found for: $BACKUP_NAME"
+    echo "Searched locations:"
+    echo "  - $BACKUP_DIR/Backups/$BACKUP_NAME/${BACKUP_NAME}.json"
+    echo "  - $BACKUP_DIR/${BACKUP_NAME}.json"
+    echo "  - /home/spark/Documents/Dev/lwbackupcpp/${BACKUP_NAME}.json"
+    exit 1
+fi
+
+echo "Found backup manifest: $BACKUP_JSON"
+echo ""
+
+# Check if lwbackup binary exists
+if [ ! -x "$LWBACKUP_BIN" ]; then
+    echo "Error: lwbackup binary not found at: $LWBACKUP_BIN"
+    echo "Please install lwbackup first"
+    exit 1
+fi
+
+# Execute the restore
+echo "Executing restore operation"
+echo "Command: $LWBACKUP_BIN restore-file $BACKUP_JSON"
+echo ""
+
+if "$LWBACKUP_BIN" restore-file "$BACKUP_JSON"; then
+    echo ""
+    echo "Restore completed successfully!"
+    echo "Completed at: $(date)"
+    exit 0
+else
+    EXIT_CODE=$?
+    echo ""
+    echo "Restore failed with exit code: $EXIT_CODE"
+    echo "Failed at: $(date)"
+    exit $EXIT_CODE
+fi
