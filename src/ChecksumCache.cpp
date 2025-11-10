@@ -87,7 +87,9 @@ bool ChecksumCache::parseLine(const std::string& line, std::string& filepath,
 
     try {
         size = std::stoull(sizeStr);
-    } catch (...) {
+    } catch (const std::invalid_argument&) {
+        return false;
+    } catch (const std::out_of_range&) {
         return false;
     }
 

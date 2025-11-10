@@ -76,17 +76,23 @@ bool SSTFileManager::saveCache() {
         return false;
     }
 
-    logger_.info("Saved checksum cache with " + std::to_string(cache_.size()) + " entries");
+    // Log cache size
+    size_t cacheSize;
+    {
+        std::shared_lock lock(cacheMutex_);
+        cacheSize = cache_.size();
+    }
+
+    logger_.info("Saved checksum cache with " + std::to_string(cacheSize) + " entries");
     return true;
 }
 
 std::string SSTFileManager::getChecksum(const fs::path& filePath) {
     std::string filename = filePath.filename().string();
-    std::string checksum;
 
-    // Check cache first
+    // Concurrent reads
     {
-        std::lock_guard<std::mutex> lock(cacheMutex_);
+        std::shared_lock lock(cacheMutex_);
         if (cache_.has(filename)) {
             cacheHits_++;
             return cache_.get(filename);
@@ -95,12 +101,17 @@ std::string SSTFileManager::getChecksum(const fs::path& filePath) {
     }
 
     // Cache miss - calculate checksum
-    checksum = Utils::calculateChecksum(filePath);
+    std::string checksum = Utils::calculateChecksum(filePath);
+    size_t size = Utils::getFileSize(filePath);
 
-    // Update cache with filename as key
+    // Serialized write
     {
-        std::lock_guard<std::mutex> lock(cacheMutex_);
-        size_t size = Utils::getFileSize(filePath);
+        std::unique_lock lock(cacheMutex_);
+
+        if (cache_.has(filename)) {
+            return cache_.get(filename);
+        }
+
         cache_.put(filename, checksum, size);
     }
 

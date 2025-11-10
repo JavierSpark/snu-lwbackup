@@ -3,7 +3,7 @@
 
 #include <string>
 #include <vector>
-#include <mutex>
+#include <shared_mutex>
 #include <atomic>
 #include <filesystem>
 #include "ChecksumCache.h"
@@ -51,7 +51,7 @@ private:
     std::atomic<size_t> cacheMisses_;
 
     // Thread synchronization
-    std::mutex cacheMutex_;
+    mutable std::shared_mutex cacheMutex_;
 
     // Calculate checksum for a file
     std::string getChecksum(const fs::path& filePath);
