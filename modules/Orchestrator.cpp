@@ -1,6 +1,7 @@
 #include "Orchestrator.h"
 #include "Utils.h"
 #include "BackupManifest.h"
+#include "SSTFileManager.h"
 #include <sstream>
 
 Orchestrator::Orchestrator(const Config& config, Logger& logger)
@@ -67,7 +68,7 @@ void Orchestrator::postProcessBackup(const BackupResult& result) {
     });
 
     std::thread rsyncThread([this, &result]() {
-        this->rsyncSSTFiles(result.backupName);
+        this->backupSSTFilesDelta(result.backupName);
     });
 
     std::thread jsonThread([this, &result]() {
@@ -119,21 +120,70 @@ void Orchestrator::createMetadataFile(const std::string& backupName) {
     }
 }
 
-void Orchestrator::rsyncSSTFiles(const std::string& backupName) {
-    std::ostringstream cmd;
-    cmd << "sg mysql -c \"rsync -rlpcz --no-times --omit-dir-times --include='*.sst' --exclude='*' "
-        << Utils::escapeShellArg(workDir_ + "/" + backupName + "/.rocksdb/") << " "
-        << Utils::escapeShellArg(backupDir_ + "/SSTFiles/") << "\"";
+void Orchestrator::backupSSTFilesDelta(const std::string& backupName) {
+    logger.info("Starting delta-based SST file backup");
 
-    logger.info("Sending SST files via rsync");
-    std::string output;
-    int exitCode = Utils::executeCommandWithStatus(cmd.str(), output);
+    // Init SSTFileManager
+    std::string cacheFilePath = backupDir_ + "/.sst_checksums.cache";
+    size_t numThreads = config.getBackupThreads();
+    SSTFileManager sstManager(cacheFilePath, numThreads, logger);
 
-    if (exitCode == 0) {
-        logger.info("SST Files sent successfully via rsync");
-    } else {
-        logger.error("Warning: Rsync failed with exit code " + std::to_string(exitCode));
+    // Get  SST pool common files (from backupDir)
+    fs::path poolDir = fs::path(backupDir_) / "SSTFiles";
+    std::vector<SSTFileInfo> poolFiles = sstManager.getSSTFiles(poolDir);
+
+    // Get checkpoint SST files (from backup in progress)
+    fs::path checkpointDir = fs::path(workDir_) / backupName / ".rocksdb";
+    std::vector<SSTFileInfo> checkpointFiles = sstManager.getSSTFiles(checkpointDir);
+
+    // Compute delta (files in checkpoint not yet in pool)
+    std::vector<SSTFileInfo> deltaFiles = sstManager.computeDelta(checkpointFiles, poolFiles);
+
+    if (deltaFiles.empty()) {
+        logger.info("No new SST files to transfer");
+        sstManager.saveCache();
+        return;
     }
+
+    // Transfer delta files using rsync
+    logger.info("Transferring " + std::to_string(deltaFiles.size()) + " delta SST files");
+
+    // Create destination directory
+    if (!fs::exists(poolDir)) {
+        Utils::createDirectories(poolDir);
+    }
+
+    // Build list of files to transfer
+    int successCount = 0;
+    int failCount = 0;
+
+    for (const auto& file : deltaFiles) {
+        std::ostringstream cmd;
+        cmd << "sg mysql -c \"rsync -rlpz --no-times "
+            << Utils::escapeShellArg(file.filepath) << " "
+            << Utils::escapeShellArg(poolDir.string() + "/") << "\"";
+
+        std::string output;
+        int exitCode = Utils::executeCommandWithStatus(cmd.str(), output);
+
+        if (exitCode == 0) {
+            successCount++;
+        } else {
+            failCount++;
+            logger.error("Failed to transfer " + fs::path(file.filepath).filename().string() +
+                        " (exit code: " + std::to_string(exitCode) + ")");
+        }
+    }
+
+    logger.info("SST transfer complete. Success: " + std::to_string(successCount) +
+                ", Failed: " + std::to_string(failCount));
+
+    // Save cache for next run
+    sstManager.saveCache();
+
+    // Log statistics
+    logger.info("Cache statistics - Hits: " + std::to_string(sstManager.getCacheHits()) +
+                ", Misses: " + std::to_string(sstManager.getCacheMisses()));
 }
 
 void Orchestrator::generateAndSyncJSON(const std::string& backupName,

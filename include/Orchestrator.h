@@ -28,7 +28,7 @@ private:
 
     // Asynchronous post-processing tasks
     void createMetadataFile(const std::string& backupName);
-    void rsyncSSTFiles(const std::string& backupName);
+    void backupSSTFilesDelta(const std::string& backupName);
     void generateAndSyncJSON(const std::string& backupName,
                              const std::string& startTime,
                              const std::string& completionTime);
