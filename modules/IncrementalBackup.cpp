@@ -656,7 +656,7 @@ bool IncrementalBackup::backupMySQLSystemDatabase(const std::string& backupPath)
         << " --single-transaction"
         << " --routines --triggers --events"
         << " --databases mysql sys"
-        << " > " << dumpFile << " 2>&1";
+        << " > " << dumpFile << " 2>/dev/null";
 
     logger.info("Exporting MySQL system databases (mysql, sys)");
 
