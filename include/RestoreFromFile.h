@@ -49,6 +49,8 @@ private:
     bool restoreInnoDBFiles(const fs::path& extractedBackupDir);
     bool restoreSSTFiles(const BackupManifest& manifest, const fs::path& extractedBackupDir);
     bool restoreAdditionalFiles(const fs::path& extractedBackupDir);
+    bool restoreRedoLogs(const fs::path& extractedBackupDir);
+    bool restoreBinlogFiles(const fs::path& extractedBackupDir);
 
     // Phase 4: MySQL integration
     bool startMySQLAndWait();
@@ -56,6 +58,7 @@ private:
 
     // Phase 5: Verification and rollback
     bool verifyRestore();
+    bool verifyConsistencyPoint(const BackupManifest& manifest);
     bool rollbackToSafetyBackup(const fs::path& safetyBackupPath);
 };
 

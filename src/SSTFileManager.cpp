@@ -123,7 +123,7 @@ void SSTFileManager::calculateChecksums(std::vector<SSTFileInfo>& files) {
         return;
     }
 
-    logger_.info("Calculating checksums for " + std::to_string(files.size()) + " files...");
+    logger_.info("Calculating checksums for " + std::to_string(files.size()) + " files");
 
     // Thread distribution (round robin)
     int numThreads = std::min(numThreads_, static_cast<int>(files.size()));

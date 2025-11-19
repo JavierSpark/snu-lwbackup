@@ -191,7 +191,7 @@ void Orchestrator::generateAndSyncJSON(const std::string& backupName,
                                         const std::string& completionTime) {
     // Determine backup type
     std::string backupType = "full";
-    if (Utils::startsWith(backupName, "inc_")) {
+    if (Utils::startsWith(backupName, "incremental_")) {
         backupType = "incremental";
     }
 

@@ -9,6 +9,7 @@
 #include <chrono>
 #include <thread>
 #include <sys/wait.h>
+#include <mysql/mysql.h>
 
 std::string Utils::executeCommand(const std::string& command) {
     std::string output;
@@ -226,16 +227,26 @@ bool Utils::verifyMySQLStopped(const std::string& serviceName, int maxWaitSecond
     return false;  // Timeout - service still running
 }
 
-bool Utils::waitForMySQL(const std::string& host, int port, int maxWaitSeconds) {
+bool Utils::waitForMySQL(const std::string& host, int port, const std::string& user, const std::string& password, int maxWaitSeconds) {
     for (int i = 0; i < maxWaitSeconds; ++i) {
-        // Try to connect to MySQL
-        std::string cmd = "mysqladmin ping -h " + host + " -P " + std::to_string(port) + " 2>/dev/null";
-        std::string output;
-        int exitCode = executeCommandWithStatus(cmd, output);
-
-        if (exitCode == 0) {
-            return true;  // MySQL is up
+        // Try to connect to MySQL using native MySQL C API
+        MYSQL* conn = mysql_init(nullptr);
+        if (!conn) {
+            // Wait and retry
+            std::this_thread::sleep_for(std::chrono::seconds(1));
+            continue;
         }
+
+        // Attempt connection
+        if (mysql_real_connect(conn, host.c_str(), user.c_str(), password.c_str(),
+                              nullptr, port, nullptr, 0)) {
+            // Successfully connected, MySQL ready
+            mysql_close(conn);
+            return true;
+        }
+
+        // Connection failed
+        mysql_close(conn);
 
         // Wait 1 second before trying again
         std::this_thread::sleep_for(std::chrono::seconds(1));

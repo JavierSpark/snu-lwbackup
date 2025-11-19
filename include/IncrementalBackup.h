@@ -21,6 +21,15 @@ struct BackupResult {
     std::string errorMessage;
 };
 
+
+// Backup metadata structure for consistency data
+struct BackupMetadata {
+    uint64_t rocksdbSequence;
+    uint64_t innodbCheckpointLSN;
+    std::string binlogFile;
+    uint64_t binlogPosition;
+};
+
 class IncrementalBackup {
 public:
     IncrementalBackup(const Config& config, Logger& logger);
@@ -34,6 +43,7 @@ private:
     MYSQL* mysql_conn_;
     bool lockAcquired_;
     std::string mysqlDataDir_;  // Cached MySQL data directory (set at runtime)
+    std::string mysqlVersion_;
 
     // Cached config values
     const std::string workDir_;
@@ -43,30 +53,26 @@ private:
     const int databasePort_;
     const int backupThreads_;
 
-    // Existing methods
+    // RocksDB Core methods
     std::string generateBackupName();
     bool initializeMySQLConnection();
     bool executeQuery(const std::string& query);
     std::string getRocksDBDataDir();
-    bool createRocksDBCheckpoint(const std::string& backupPath);
+    bool createRocksDBCheckpoint(const std::string& backupPath, std::string& checkpointPath);
+    uint64_t extractCheckpointSequence(const std::string& checkpointPath);
 
-    // InnoDB backup methods
-    bool backupInnoDBDataFiles(const std::string& backupPath);
-    bool acquireBackupLock();
-    void releaseBackupLock();
-    bool copyInnoDBSystemFiles(const std::string& srcDir, const std::string& backupPath);
-    bool copyInnoDBTableFiles(const std::string& srcDir, const std::string& backupPath);
-    bool backupSystemDirectories(const std::string& backupPath);
-
-    // System database backup
+    // InnoDB metadata backup methods
     bool backupMySQLSystemDatabase(const std::string& backupPath);
-
-    // Metadata methods
-    bool recordBinaryLogPosition(const std::string& backupPath);
     bool copyMySQLConfig(const std::string& backupPath);
     bool copyAutoConf(const std::string& backupPath);
     bool copySSLCertificates(const std::string& backupPath);
+    bool copyInnoDBTableFiles(const std::string& backupPath);
+    bool copyRedoLogsWithRotationDetection(const std::string& backupPath);
     bool copyBinaryLogs(const std::string& backupPath);
+    bool copySystemSchemaDirectories(const std::string& backupPath);
+    void waitForRocksDBFlush();
+    bool captureBinlogPosition(BackupMetadata& metadata);
+    bool captureInnoDBLSN(BackupMetadata& metadata);
 
     // Helper methods
     std::string getMySQLDataDir();
@@ -82,6 +88,12 @@ private:
                                    std::atomic<bool>& hasError,
                                    std::mutex& errorMutex,
                                    std::string& errorMsg);
+
+    // Pre-Backup checks
+    bool verifyPrerequisites();
+    bool checkMySQLVersion();
+    bool checkRedoDirectory();
+    bool checkRocksDBAvailable();
 };
 
 #endif // INCREMENTAL_BACKUP_H

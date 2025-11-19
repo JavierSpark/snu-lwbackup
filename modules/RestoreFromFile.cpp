@@ -483,16 +483,14 @@ bool RestoreFromFile::restoreInnoDBFiles(const fs::path& extractedBackupDir) {
                     std::string pathStr = entry.path().string();
                     if (pathStr.find("/ssl/") != std::string::npos ||
                         pathStr.find("/binlogs/") != std::string::npos ||
-                        pathStr.find("/.rocksdb/") != std::string::npos ||
-                        pathStr.find("/system_dirs/") != std::string::npos) {
+                        pathStr.find("/.rocksdb/") != std::string::npos) {
                         continue;
                     }
 
-                    // Skip files in system database directories (mysql, sys, performance_schema)
-                    // These will be restored from system_dirs/ instead
                     if (pathStr.find("/innodb/mysql/") != std::string::npos ||
                         pathStr.find("/innodb/sys/") != std::string::npos ||
-                        pathStr.find("/innodb/performance_schema/") != std::string::npos) {
+                        pathStr.find("/innodb/performance_schema/") != std::string::npos ||
+                        pathStr.find("/system_dirs/") != std::string::npos) {
                         continue;
                     }
 
@@ -706,6 +704,12 @@ bool RestoreFromFile::restoreAdditionalFiles(const fs::path& extractedBackupDir)
         }
     }
 
+    // Restore redo logs
+    if (!restoreRedoLogs(extractedBackupDir)) {
+        logger.error("Failed to restore redo logs");
+        allSuccess = false;
+    }
+
     // Restore system directories (#innodb_redo, #innodb_temp, mysql, performance_schema, sys)
     fs::path systemDirsSource = extractedBackupDir / "system_dirs";
     if (fs::exists(systemDirsSource) && fs::is_directory(systemDirsSource)) {
@@ -716,7 +720,13 @@ bool RestoreFromFile::restoreAdditionalFiles(const fs::path& extractedBackupDir)
                     fs::path sourcePath = entry.path();
                     fs::path destPath = fs::path(mysqlDataDir_) / entry.path().filename();
 
-                    // Copy entire directory recursively
+                    // Remove old directory if it exists to prevent conflicts
+                    if (fs::exists(destPath)) {
+                        logger.info("Removing old system directory: " + entry.path().filename().string());
+                        fs::remove_all(destPath);
+                    }
+
+                    // Copy directory recursively
                     fs::copy(sourcePath, destPath,
                             fs::copy_options::recursive |
                             fs::copy_options::overwrite_existing);
@@ -730,7 +740,7 @@ bool RestoreFromFile::restoreAdditionalFiles(const fs::path& extractedBackupDir)
             logger.warning("Failed to restore some system directories: " + std::string(e.what()));
         }
     } else {
-        logger.warning("No system directories found in backup (older backup format)");
+        logger.warning("No system directories found in backup");
     }
 
     return allSuccess;
@@ -748,7 +758,7 @@ bool RestoreFromFile::startMySQLAndWait() {
 
     logger.info("Waiting for MySQL to become available");
 
-    if (!Utils::waitForMySQL(databaseHost_, databasePort_, 60)) {
+    if (!Utils::waitForMySQL(databaseHost_, databasePort_, databaseUser_, databasePassword_, 60)) {
         logger.error("MySQL did not become available within timeout");
         return false;
     }
@@ -794,51 +804,25 @@ bool RestoreFromFile::importSystemDatabase(const fs::path& extractedBackupDir) {
 bool RestoreFromFile::verifyRestore() {
     logger.info("Verifying restore");
 
-    // Check if MySQL is responding by checking if databasePort_ is listening
-    std::ostringstream checkCmd;
-    checkCmd << "mysqladmin -h " << databaseHost_ << " -P " << databasePort_ << " ping 2>&1";
-
-    std::string output;
-    int exitCode = Utils::executeCommandWithStatus(checkCmd.str(), output);
-
-    // mysqladmin ping returns 0 if MySQL is alive, even without credentials
-    if (exitCode == 0 || output.find("mysqld is alive") != std::string::npos) {
+    // Verify MySQL is running and accepting connections
+    if (Utils::waitForMySQL(databaseHost_, databasePort_, databaseUser_, databasePassword_, 10)) {
         logger.info("MySQL is running and accepting connections");
-
-        // Additional check: verify MySQL process is running
-        std::string psOutput;
-        int psExitCode = Utils::executeCommandWithStatus("pgrep -x mysqld", psOutput);
-
-        if (psExitCode == 0) {
-            logger.info("MySQL process verified");
-            logger.info("Restore verification successful");
-            return true;
-        } else {
-            logger.warning("MySQL ping succeeded but process check failed");
-            return true;  // Still consider it successful if ping worked
-        }
-    }
-
-    // If ping didn't work, log the error but don't fail immediately
-    logger.warning("MySQL ping check failed, trying direct connection test");
-
-    // Try a connection attempt (will fail on auth but proves MySQL is responding)
-    std::ostringstream connectCmd;
-    connectCmd << "mysql -h " << databaseHost_ << " -P " << databasePort_ << " -e \"SELECT 1\" 2>&1";
-
-    std::string connectOutput;
-    exitCode = Utils::executeCommandWithStatus(connectCmd.str(), connectOutput);
-
-    if (connectOutput.find("Access denied") != std::string::npos ||
-        connectOutput.find("ERROR 1045") != std::string::npos) {
-        logger.info("MySQL is running (authentication required as expected)");
         logger.info("Restore verification successful");
         return true;
     }
 
-    // If we got here, MySQL is not responding properly
-    logger.error("MySQL verification failed - server not responding");
-    logger.error("Output: " + connectOutput);
+    // If connection failed, verify the process is at least running
+    logger.warning("Direct MySQL connection failed, checking if process is running");
+
+    std::string psOutput;
+    int psExitCode = Utils::executeCommandWithStatus("pgrep -x mysqld", psOutput);
+
+    if (psExitCode == 0) {
+        logger.warning("MySQL process is running but not accepting connections yet");
+        return false;
+    }
+
+    logger.error("MySQL verification failed, process not running");
     return false;
 }
 
@@ -892,13 +876,161 @@ bool RestoreFromFile::rollbackToSafetyBackup(const fs::path& safetyBackupPath) {
         return false;
     }
 
-    if (!Utils::waitForMySQL(databaseHost_, databasePort_, 60)) {
+    if (!Utils::waitForMySQL(databaseHost_, databasePort_, databaseUser_, databasePassword_, 60)) {
         logger.warning("MySQL did not start - you may need to start it manually");
         return false;
     }
 
     logger.info("MySQL service restarted successfully");
     logger.info("ROLLBACK COMPLETE - System restored to previous state");
+
+    return true;
+}
+
+// Backup store redo logs in redo_logs/
+// Restore copies them to MySQL data directory #innodb_redo/
+// After restoration, when MySQL starts, InnoDB automatically brings the database to a consistent state
+
+bool RestoreFromFile::restoreRedoLogs(const fs::path& extractedBackupDir) {
+    logger.info("Restoring redo logs for InnoDB");
+
+    fs::path redoLogsSource = extractedBackupDir / "redo_logs";
+
+    if (!fs::exists(redoLogsSource) || !fs::is_directory(redoLogsSource)) {
+        logger.warning("No redo_logs directory found - may be using system_dirs format");
+        return true;
+    }
+
+    fs::path redoLogsDest = fs::path(mysqlDataDir_) / "#innodb_redo";
+
+    // Create destination directory if it doesn't exist
+    try {
+        if (!fs::exists(redoLogsDest)) {
+            fs::create_directories(redoLogsDest);
+            logger.info("Created #innodb_redo directory");
+        }
+    } catch (const fs::filesystem_error& e) {
+        logger.error("Failed to create #innodb_redo directory: " + std::string(e.what()));
+        return false;
+    }
+
+    // Copy all redo log files
+    int copiedCount = 0;
+    try {
+        for (const auto& entry : fs::directory_iterator(redoLogsSource)) {
+            if (entry.is_regular_file()) {
+                std::string filename = entry.path().filename().string();
+
+                // Copy redo log files (#ib_redo0, #ib_redo1, etc.)
+                if (filename.find("#ib_redo") == 0) {
+                    fs::path destFile = redoLogsDest / filename;
+
+                    fs::copy_file(entry.path(), destFile,
+                                fs::copy_options::overwrite_existing);
+
+                    copiedCount++;
+                    logger.info("Restored redo log: " + filename);
+                }
+            }
+        }
+    } catch (const fs::filesystem_error& e) {
+        logger.error("Failed to restore redo logs: " + std::string(e.what()));
+        return false;
+    }
+
+    if (copiedCount == 0) {
+        logger.warning("No redo log files found in backup");
+        return true;
+    }
+
+    logger.info("Restored " + std::to_string(copiedCount) + " redo log files");
+
+    return true;
+}
+
+// Restore binary log files (for point-in-time recovery and replication)
+
+bool RestoreFromFile::restoreBinlogFiles(const fs::path& extractedBackupDir) {
+    logger.info("Restoring binary log files");
+
+    fs::path binlogsSource = extractedBackupDir / "binlogs";
+
+    // Check if binlogs directory exists
+    if (!fs::exists(binlogsSource) || !fs::is_directory(binlogsSource)) {
+        logger.warning("No binlogs directory found in backup");
+        return true;  // Not fatal as binlogs might be disabled
+    }
+
+    // Copy all binlog files to MySQL data directory
+    int copiedCount = 0;
+    try {
+        for (const auto& entry : fs::directory_iterator(binlogsSource)) {
+            if (entry.is_regular_file()) {
+                std::string filename = entry.path().filename().string();
+                fs::path destFile = fs::path(mysqlDataDir_) / filename;
+
+                fs::copy_file(entry.path(), destFile,
+                            fs::copy_options::overwrite_existing);
+
+                copiedCount++;
+            }
+        }
+    } catch (const fs::filesystem_error& e) {
+        logger.error("Failed to restore binlog files: " + std::string(e.what()));
+        return false;
+    }
+
+    if (copiedCount == 0) {
+        logger.info("No binary log files to restore");
+        return true;
+    }
+
+    logger.info("Restored " + std::to_string(copiedCount) + " binary log files");
+
+    return true;
+}
+
+// Verify consistency point after restore (validates that the point exists and logs the values)
+
+bool RestoreFromFile::verifyConsistencyPoint(const BackupManifest& manifest) {
+    logger.info("Verifying backup consistency point");
+
+    // Check if consistency point exists
+    if (manifest.rocksdbSequence == 0 && manifest.innodbCheckpointLSN == 0 &&
+        manifest.binlogFile.empty() && manifest.binlogPosition == 0) {
+        logger.warning("No consistency point found in manifest");
+        return true;
+    }
+
+    logger.info("Consistency Point");
+    logger.info("RocksDB Sequence: " + std::to_string(manifest.rocksdbSequence));
+    logger.info("InnoDB Checkpoint LSN: " + std::to_string(manifest.innodbCheckpointLSN));
+    logger.info("Binlog File: " + manifest.binlogFile);
+    logger.info("Binlog Position: " + std::to_string(manifest.binlogPosition));
+
+    // Validate fields
+    bool hasValidPoint = true;
+
+    if (manifest.innodbCheckpointLSN == 0) {
+        logger.warning("InnoDB checkpoint LSN is 0 - may indicate incomplete backup");
+        hasValidPoint = false;
+    }
+
+    if (manifest.binlogFile.empty() || manifest.binlogPosition == 0) {
+        logger.warning("Binlog position incomplete - may affect point-in-time recovery");
+    }
+
+    if (manifest.rocksdbSequence == 0) {
+        logger.warning("RocksDB sequence is 0 - RocksDB checkpoint may be incomplete");
+        hasValidPoint = false;
+    }
+
+    if (!hasValidPoint) {
+        logger.warning("Consistency point validation found issues");
+        return true;
+    }
+
+    logger.info("Consistency point validation ok");
 
     return true;
 }

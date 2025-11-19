@@ -25,6 +25,12 @@ struct BackupManifest {
     std::string backupMetadataPath;
     std::string mysqlVersion;
 
+    // Consistency fields
+    uint64_t rocksdbSequence;
+    uint64_t innodbCheckpointLSN;
+    std::string binlogFile;
+    uint64_t binlogPosition;
+
     // Write manifest to JSON file
     bool writeToFile(const fs::path& jsonPath) const;
 

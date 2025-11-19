@@ -39,7 +39,13 @@ bool BackupManifest::writeToFile(const fs::path& jsonPath) const {
          << "  \"startDate\": \"" << startDate << "\",\n"
          << "  \"completionDate\": \"" << completionDate << "\",\n"
          << "  \"backupMetadataPath\": \"" << backupMetadataPath << "\",\n"
-         << "  \"MySQLVersion\": \"" << mysqlVersion << "\"\n"
+         << "  \"MySQLVersion\": \"" << mysqlVersion << "\",\n"
+         << "  \"consistencyData\": {\n"
+         << "    \"rocksdbSequence\": " << rocksdbSequence << ",\n"
+         << "    \"innodbCheckpointLSN\": " << innodbCheckpointLSN << ",\n"
+         << "    \"binlogFile\": \"" << binlogFile << "\",\n"
+         << "    \"binlogPosition\": " << binlogPosition << "\n"
+         << "  }\n"
          << "}\n";
 
     file.close();
@@ -72,6 +78,12 @@ BackupManifest BackupManifest::readFromFile(const fs::path& jsonPath) {
     std::regex startDateRegex("\"startDate\":\\s*\"([^\"]+)\"");
     std::regex completionDateRegex("\"completionDate\":\\s*\"([^\"]+)\"");
 
+    // Consistency data fields
+    std::regex rocksdbSeqRegex("\"rocksdbSequence\":\\s*(\\d+)");
+    std::regex innodbLSNRegex("\"innodbCheckpointLSN\":\\s*(\\d+)");
+    std::regex binlogFileRegex("\"binlogFile\":\\s*\"([^\"]+)\"");
+    std::regex binlogPosRegex("\"binlogPosition\":\\s*(\\d+)");
+
     std::smatch match;
 
     if (std::regex_search(jsonContent, match, nameRegex)) {
@@ -94,6 +106,20 @@ BackupManifest BackupManifest::readFromFile(const fs::path& jsonPath) {
     }
     if (std::regex_search(jsonContent, match, completionDateRegex)) {
         manifest.completionDate = match[1];
+    }
+
+    // Parse consistency data fields
+    if (std::regex_search(jsonContent, match, rocksdbSeqRegex)) {
+        manifest.rocksdbSequence = std::stoull(match[1]);
+    }
+    if (std::regex_search(jsonContent, match, innodbLSNRegex)) {
+        manifest.innodbCheckpointLSN = std::stoull(match[1]);
+    }
+    if (std::regex_search(jsonContent, match, binlogFileRegex)) {
+        manifest.binlogFile = match[1];
+    }
+    if (std::regex_search(jsonContent, match, binlogPosRegex)) {
+        manifest.binlogPosition = std::stoull(match[1]);
     }
 
     // Parse SST files only (metadata files are in the tar)
@@ -150,28 +176,76 @@ BackupManifest BackupManifest::generateFromBackup(
         manifest.sstables = collectSSTFiles(rocksdbPath, sstFilesDir);
     }
 
+    // Read consistency data from file
+    fs::path consistencyPointPath = backupPath / ".consistency_data";
+    if (fs::exists(consistencyPointPath)) {
+        std::ifstream consistencyPointFile(consistencyPointPath);
+        if (consistencyPointFile.is_open()) {
+            std::string line;
+            std::ostringstream content;
+            while (std::getline(consistencyPointFile, line)) {
+                content << line << "\n";
+            }
+            consistencyPointFile.close();
+
+            std::string pointContent = content.str();
+
+            // Parse consistency fields using regex
+            std::regex rocksdbSeqRegex("\"rocksdbSequence\":\\s*(\\d+)");
+            std::regex innodbLSNRegex("\"innodbCheckpointLSN\":\\s*(\\d+)");
+            std::regex binlogFileRegex("\"binlogFile\":\\s*\"([^\"]+)\"");
+            std::regex binlogPosRegex("\"binlogPosition\":\\s*(\\d+)");
+
+            std::smatch match;
+
+            if (std::regex_search(pointContent, match, rocksdbSeqRegex)) {
+                manifest.rocksdbSequence = std::stoull(match[1]);
+            }
+            if (std::regex_search(pointContent, match, innodbLSNRegex)) {
+                manifest.innodbCheckpointLSN = std::stoull(match[1]);
+            }
+            if (std::regex_search(pointContent, match, binlogFileRegex)) {
+                manifest.binlogFile = match[1];
+            }
+            if (std::regex_search(pointContent, match, binlogPosRegex)) {
+                manifest.binlogPosition = std::stoull(match[1]);
+            }
+        }
+    }
+
     return manifest;
 }
 
 std::string BackupManifest::extractMySQLVersion(const fs::path& backupPath) {
+    // First try to get version from consistency data file (most reliable)
+    fs::path consistencyFile = backupPath / ".consistency_data";
+    if (fs::exists(consistencyFile)) {
+        std::ifstream file(consistencyFile);
+        if (file.is_open()) {
+            std::string line;
+            std::regex versionRegex("\"mysqlVersion\":\\s*\"([^\"]+)\"");
+            while (std::getline(file, line)) {
+                std::smatch match;
+                if (std::regex_search(line, match, versionRegex)) {
+                    return match[1];
+                }
+            }
+        }
+    }
+
+    // Fallback: try mysql_system.sql
     fs::path infoFile = backupPath / "mysql_system.sql";
-
-    if (!fs::exists(infoFile)) {
-        return "unknown";
-    }
-
-    std::ifstream file(infoFile);
-    if (!file.is_open()) {
-        return "unknown";
-    }
-
-    std::string line;
-    std::regex versionRegex("Server version\\s+([\\d\\.\\-]+)");
-
-    while (std::getline(file, line)) {
-        std::smatch match;
-        if (std::regex_search(line, match, versionRegex)) {
-            return match[1];
+    if (fs::exists(infoFile)) {
+        std::ifstream file(infoFile);
+        if (file.is_open()) {
+            std::string line;
+            std::regex versionRegex("Server version\\s+([\\d\\.\\-]+)");
+            while (std::getline(file, line)) {
+                std::smatch match;
+                if (std::regex_search(line, match, versionRegex)) {
+                    return match[1];
+                }
+            }
         }
     }
 

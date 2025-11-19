@@ -44,7 +44,7 @@ public:
     static bool stopMySQLService(const std::string& serviceName = "mysql");
     static bool startMySQLService(const std::string& serviceName = "mysql");
     static bool verifyMySQLStopped(const std::string& serviceName = "mysql", int maxWaitSeconds = 30);
-    static bool waitForMySQL(const std::string& host, int port, int maxWaitSeconds = 30);
+    static bool waitForMySQL(const std::string& host, int port, const std::string& user = "", const std::string& password = "", int maxWaitSeconds = 30);
 
     // Restore helper methods
     static bool checkDiskSpace(const fs::path& path, size_t requiredBytes);
