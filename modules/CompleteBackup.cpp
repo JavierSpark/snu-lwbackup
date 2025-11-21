@@ -30,6 +30,8 @@ BackupResult CompleteBackup::execute() {
 
     // Generate backup name
     result.backupName = generateBackupName();
+    result.type = "full";
+    result.criticalSectionDurationMs = 0.0;  // Full backups
     result.startTime = Logger::getCurrentTimestamp();
 
     logger.info("Creating new complete/full backup: " + result.backupName);

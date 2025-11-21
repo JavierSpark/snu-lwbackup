@@ -1,5 +1,6 @@
 #include "BackupLockGuard.h"
 #include <stdexcept>
+#include <chrono>
 
 BackupLockGuard::BackupLockGuard(MYSQL* conn, Logger& logger)
     : conn_(conn), logger_(logger), locked_(false) {
@@ -28,6 +29,7 @@ bool BackupLockGuard::lock() {
     }
 
     locked_ = true;
+    lockAcquireTimePoint_ = std::chrono::steady_clock::now();
     logger_.info("LOCK INSTANCE FOR BACKUP acquired");
     return true;
 }
@@ -44,7 +46,9 @@ void BackupLockGuard::unlock() {
                      std::string(mysql_error(conn_)));
         // Don't throw in destructor, just log
     } else {
-        logger_.info("LOCK INSTANCE FOR BACKUP released");
+        lockReleaseTimePoint_ = std::chrono::steady_clock::now();
+        double duration = getCriticalSectionDurationMs();
+        logger_.info("LOCK INSTANCE FOR BACKUP released (held for " + std::to_string(duration) + " ms)");
     }
 
     locked_ = false;
@@ -52,6 +56,23 @@ void BackupLockGuard::unlock() {
 
 bool BackupLockGuard::isLocked() const {
     return locked_;
+}
+
+double BackupLockGuard::getCriticalSectionDurationMs() const {
+    if (lockAcquireTimePoint_.time_since_epoch().count() == 0) {
+        return 0.0;
+    }
+
+    // release time if available, otherwise current time (lock still held)
+    auto endPoint = (lockReleaseTimePoint_.time_since_epoch().count() == 0)
+                    ? std::chrono::steady_clock::now()
+                    : lockReleaseTimePoint_;
+
+    auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(
+        endPoint - lockAcquireTimePoint_
+    );
+
+    return static_cast<double>(duration.count());
 }
 
 BinlogExpirationGuard::BinlogExpirationGuard(MYSQL* conn, Logger& logger)

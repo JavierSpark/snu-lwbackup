@@ -28,10 +28,8 @@ private:
 
     // Asynchronous post-processing tasks
     void createMetadataFile(const std::string& backupName);
-    void backupSSTFilesDelta(const std::string& backupName);
-    void generateAndSyncJSON(const std::string& backupName,
-                             const std::string& startTime,
-                             const std::string& completionTime);
+    size_t backupSSTFilesDelta(const std::string& backupName);
+    void generateAndSyncJSON(const BackupResult& result, size_t SSTDeltaSize);
 };
 
 #endif // ORCHESTRATOR_H

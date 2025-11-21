@@ -22,10 +22,15 @@ public:
 
     bool isLocked() const;
 
+    // Get critical section duration, milliseconds
+    double getCriticalSectionDurationMs() const;
+
 private:
     MYSQL* conn_;
     Logger& logger_;
     bool locked_;
+    std::chrono::steady_clock::time_point lockAcquireTimePoint_;
+    std::chrono::steady_clock::time_point lockReleaseTimePoint_;
 };
 
 

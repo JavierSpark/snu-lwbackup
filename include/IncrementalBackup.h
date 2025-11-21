@@ -15,8 +15,10 @@ namespace fs = std::filesystem;
 
 struct BackupResult {
     std::string backupName;
+    std::string type;
     std::string startTime;
     std::string completionTime;
+    double criticalSectionDurationMs;
     bool success;
     std::string errorMessage;
 };

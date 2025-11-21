@@ -62,17 +62,17 @@ void Orchestrator::performBackup() {
 void Orchestrator::postProcessBackup(const BackupResult& result) {
     logger.info("Starting tar archive, send STT files, and JSON generation in parallel");
 
-    // Launch three parallel tasks
+    bool isIncremental = (result.type == "incremental");
+    size_t SSTDeltaSize = 0;
+
     std::thread tarThread([this, &result]() {
         this->createMetadataFile(result.backupName);
     });
 
-    std::thread rsyncThread([this, &result]() {
-        this->backupSSTFilesDelta(result.backupName);
-    });
-
-    std::thread jsonThread([this, &result]() {
-        this->generateAndSyncJSON(result.backupName, result.startTime, result.completionTime);
+    std::thread rsyncThread([this, &result, &SSTDeltaSize, isIncremental]() {
+        if (isIncremental) {
+            SSTDeltaSize = this->backupSSTFilesDelta(result.backupName);
+        }
     });
 
     // Wait for all threads to complete
@@ -80,7 +80,7 @@ void Orchestrator::postProcessBackup(const BackupResult& result) {
 
     tarThread.join();
     rsyncThread.join();
-    jsonThread.join();
+    this->generateAndSyncJSON(result, SSTDeltaSize);
 
     logger.info("All post-processing tasks completed.");
 }
@@ -120,7 +120,7 @@ void Orchestrator::createMetadataFile(const std::string& backupName) {
     }
 }
 
-void Orchestrator::backupSSTFilesDelta(const std::string& backupName) {
+size_t Orchestrator::backupSSTFilesDelta(const std::string& backupName) {
     logger.info("Starting delta-based SST file backup");
 
     // Init SSTFileManager
@@ -142,7 +142,7 @@ void Orchestrator::backupSSTFilesDelta(const std::string& backupName) {
     if (deltaFiles.empty()) {
         logger.info("No new SST files to transfer");
         sstManager.saveCache();
-        return;
+        return 0;
     }
 
     // Transfer delta files using rsync
@@ -156,6 +156,7 @@ void Orchestrator::backupSSTFilesDelta(const std::string& backupName) {
     // Build list of files to transfer
     int successCount = 0;
     int failCount = 0;
+    size_t totalNewSSTSize = 0;
 
     for (const auto& file : deltaFiles) {
         std::ostringstream cmd;
@@ -168,6 +169,7 @@ void Orchestrator::backupSSTFilesDelta(const std::string& backupName) {
 
         if (exitCode == 0) {
             successCount++;
+            totalNewSSTSize += file.size;
         } else {
             failCount++;
             logger.error("Failed to transfer " + fs::path(file.filepath).filename().string() +
@@ -176,7 +178,8 @@ void Orchestrator::backupSSTFilesDelta(const std::string& backupName) {
     }
 
     logger.info("SST transfer complete. Success: " + std::to_string(successCount) +
-                ", Failed: " + std::to_string(failCount));
+                ", Failed: " + std::to_string(failCount) +
+                ", Total size: " + std::to_string(totalNewSSTSize) + " bytes");
 
     // Save cache for next run
     sstManager.saveCache();
@@ -184,31 +187,28 @@ void Orchestrator::backupSSTFilesDelta(const std::string& backupName) {
     // Log statistics
     logger.info("Cache statistics - Hits: " + std::to_string(sstManager.getCacheHits()) +
                 ", Misses: " + std::to_string(sstManager.getCacheMisses()));
+
+    return totalNewSSTSize;
 }
 
-void Orchestrator::generateAndSyncJSON(const std::string& backupName,
-                                        const std::string& startTime,
-                                        const std::string& completionTime) {
-    // Determine backup type
-    std::string backupType = "full";
-    if (Utils::startsWith(backupName, "incremental_")) {
-        backupType = "incremental";
-    }
-
+void Orchestrator::generateAndSyncJSON(const BackupResult& result, size_t SSTDeltaSize) {
     logger.info("Generating backup manifest JSON");
+    logger.info("Critical section duration: " + std::to_string(result.criticalSectionDurationMs) + " ms");
 
     // Generate manifest
     BackupManifest manifest = BackupManifest::generateFromBackup(
-        backupName,
-        backupType,
-        startTime,
-        completionTime,
+        result.backupName,
+        result.type,
+        result.startTime,
+        result.completionTime,
         workDir_,
-        backupDir_
+        backupDir_,
+        SSTDeltaSize,
+        result.criticalSectionDurationMs
     );
 
     // Prepares and sends JSON file
-    fs::path jsonPath = fs::path(workDir_) / (backupName + ".json");
+    fs::path jsonPath = fs::path(workDir_) / (result.backupName + ".json");
     if (manifest.writeToFile(jsonPath)) {
         logger.info("JSON manifest created successfully: " + jsonPath.string());
 
@@ -216,7 +216,7 @@ void Orchestrator::generateAndSyncJSON(const std::string& backupName,
         std::ostringstream cmd;
         cmd << "rsync -avrPcz "
             << Utils::escapeShellArg(jsonPath.string()) << " "
-            << Utils::escapeShellArg(backupDir_ + "/Backups/" + backupName + "/");
+            << Utils::escapeShellArg(backupDir_ + "/Backups/" + result.backupName + "/");
 
         Utils::executeCommand(cmd.str());
         logger.info("JSON manifest synced to backup directory");

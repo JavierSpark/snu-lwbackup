@@ -33,6 +33,8 @@ BackupResult IncrementalBackup::execute() {
 
     // Generate backup name
     result.backupName = generateBackupName();
+    result.type = "incremental";
+    result.criticalSectionDurationMs = 0.0;
     result.startTime = Logger::getCurrentTimestamp();
 
     logger.info("Creating new incremental backup: " + result.backupName);
@@ -136,54 +138,60 @@ BackupResult IncrementalBackup::execute() {
 
     try {
         // Acquire LOCK INSTANCE FOR BACKUP
-        BackupLockGuard lockGuard(mysql_conn_, logger);
-        if (!lockGuard.lock()) {
-            result.success = false;
-            result.errorMessage = "Failed to acquire LOCK INSTANCE FOR BACKUP";
-            logger.error(result.errorMessage);
-            result.completionTime = Logger::getCurrentTimestamp();
-            return result;
+        {
+            BackupLockGuard lockGuard(mysql_conn_, logger);
+            if (!lockGuard.lock()) {
+                result.success = false;
+                result.errorMessage = "Failed to acquire LOCK INSTANCE FOR BACKUP";
+                logger.error(result.errorMessage);
+                result.completionTime = Logger::getCurrentTimestamp();
+                return result;
+            }
+
+            // Critical section starts
+            logger.info("Instance lock acquired");
+
+            // Force RocksDB flush and create checkpoint
+            if (!createRocksDBCheckpoint(backupPath, rocksdbCheckpointPath)) {
+                result.success = false;
+                result.errorMessage = "Failed to create RocksDB checkpoint";
+                logger.error(result.errorMessage);
+                result.completionTime = Logger::getCurrentTimestamp();
+                return result;
+            }
+
+            // Rotate binlog to establish consistent point
+            logger.info("Rotating binary logs (FLUSH BINARY LOGS)");
+            if (!executeQuery("FLUSH BINARY LOGS")) {
+                logger.warning("Failed to rotate binary logs - proceeding anyway");
+            } else {
+                logger.info("Binary logs rotated");
+            }
+
+            // Capture consistency
+            logger.info("Capturing consistency point data");
+
+            // Extract RocksDB sequence from checkpoint
+            metadata.rocksdbSequence = extractCheckpointSequence(rocksdbCheckpointPath);
+
+            // Capture binlog position
+            if (!captureBinlogPosition(metadata)) {
+                logger.warning("Failed to capture binlog position");
+            }
+
+            // Capture InnoDB LSN
+            if (!captureInnoDBLSN(metadata)) {
+                logger.warning("Failed to capture InnoDB LSN");
+            }
+
+            logger.info("Consistency point T data captured successfully");
+
+            // Get duration before lock is released at end of scope
+            result.criticalSectionDurationMs = lockGuard.getCriticalSectionDurationMs();
+
+            // Lock automatically released when lockGuard goes out of scope
         }
 
-        // Critical section starts
-        logger.info("Instance lock acquired");
-
-        // Force RocksDB flush and create checkpoint
-        if (!createRocksDBCheckpoint(backupPath, rocksdbCheckpointPath)) {
-            result.success = false;
-            result.errorMessage = "Failed to create RocksDB checkpoint";
-            logger.error(result.errorMessage);
-            result.completionTime = Logger::getCurrentTimestamp();
-            return result;
-        }
-
-        // Rotate binlog to establish consistent  point
-        logger.info("Rotating binary logs (FLUSH BINARY LOGS)");
-        if (!executeQuery("FLUSH BINARY LOGS")) {
-            logger.warning("Failed to rotate binary logs - proceeding anyway");
-        } else {
-            logger.info("Binary logs rotated");
-        }
-
-        // Capture consistency
-        logger.info("Capturing consistency point data");
-
-        // Extract RocksDB sequence from checkpoint
-        metadata.rocksdbSequence = extractCheckpointSequence(rocksdbCheckpointPath);
-
-        // Capture binlog position
-        if (!captureBinlogPosition(metadata)) {
-            logger.warning("Failed to capture binlog position");
-        }
-
-        // Capture InnoDB LSN
-        if (!captureInnoDBLSN(metadata)) {
-            logger.warning("Failed to capture InnoDB LSN");
-        }
-
-        logger.info("Consistency point T data captured successfully");
-
-        // Lock automatically released when lockGuard goes out of scope
     } catch (const std::exception& e) {
         result.success = false;
         result.errorMessage = "Exception during critical section: " + std::string(e.what());

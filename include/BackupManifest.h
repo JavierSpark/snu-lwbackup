@@ -19,7 +19,9 @@ struct BackupManifest {
     std::string type;
     std::string status;
     std::vector<SSTFile> sstables;
-    size_t backupSize;
+    size_t backupDirSize;
+    size_t SSTDeltaSize;
+    double criticalSectionDurationMs;
     std::string startDate;
     std::string completionDate;
     std::string backupMetadataPath;
@@ -44,7 +46,9 @@ struct BackupManifest {
         const std::string& startDate,
         const std::string& completionDate,
         const fs::path& workDir,
-        const fs::path& backupDir
+        const fs::path& backupDir,
+        size_t SSTDeltaSize,
+        double criticalSectionDurationMs
     );
 
 private:

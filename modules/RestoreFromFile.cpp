@@ -364,7 +364,8 @@ bool RestoreFromFile::stopMySQLAndVerify() {
 bool RestoreFromFile::checkDiskSpaceAvailable(const BackupManifest& manifest) {
 
     // Estimate required space: backup size * 2 (for extraction + restore)
-    size_t estimatedSize = manifest.backupSize * 2;
+    size_t totalBackupSize = manifest.backupDirSize + manifest.SSTDeltaSize;
+    size_t estimatedSize = totalBackupSize * 2;
 
     logger.info("Checking disk space");
     logger.info("Estimated space required: " + std::to_string(estimatedSize / (1024 * 1024 * 1024)) + " GB");

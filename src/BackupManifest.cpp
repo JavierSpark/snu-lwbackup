@@ -35,7 +35,9 @@ bool BackupManifest::writeToFile(const fs::path& jsonPath) const {
          << "  \"type\": \"" << type << "\",\n"
          << "  \"status\": \"" << status << "\",\n"
          << "  \"SSTables\": " << sstablesJson.str() << ",\n"
-         << "  \"backupSize\": " << backupSize << ",\n"
+         << "  \"backupDirSize\": " << backupDirSize << ",\n"
+         << "  \"SSTDeltaSize\": " << SSTDeltaSize << ",\n"
+         << "  \"criticalSectionDurationMs\": " << criticalSectionDurationMs << ",\n"
          << "  \"startDate\": \"" << startDate << "\",\n"
          << "  \"completionDate\": \"" << completionDate << "\",\n"
          << "  \"backupMetadataPath\": \"" << backupMetadataPath << "\",\n"
@@ -74,7 +76,9 @@ BackupManifest BackupManifest::readFromFile(const fs::path& jsonPath) {
     std::regex typeRegex("\"type\":\\s*\"([^\"]+)\"");
     std::regex metadataPathRegex("\"backupMetadataPath\":\\s*\"([^\"]+)\"");
     std::regex mysqlVersionRegex("\"MySQLVersion\":\\s*\"([^\"]+)\"");
-    std::regex backupSizeRegex("\"backupSize\":\\s*(\\d+)");
+    std::regex backupDirSizeRegex("\"backupDirSize\":\\s*(\\d+)");
+    std::regex SSTDeltaSizeRegex("\"SSTDeltaSize\":\\s*(\\d+)");
+    std::regex criticalSectionDurationRegex("\"criticalSectionDurationMs\":\\s*([\\d\\.]+)");
     std::regex startDateRegex("\"startDate\":\\s*\"([^\"]+)\"");
     std::regex completionDateRegex("\"completionDate\":\\s*\"([^\"]+)\"");
 
@@ -98,8 +102,14 @@ BackupManifest BackupManifest::readFromFile(const fs::path& jsonPath) {
     if (std::regex_search(jsonContent, match, mysqlVersionRegex)) {
         manifest.mysqlVersion = match[1];
     }
-    if (std::regex_search(jsonContent, match, backupSizeRegex)) {
-        manifest.backupSize = std::stoull(match[1]);
+    if (std::regex_search(jsonContent, match, backupDirSizeRegex)) {
+        manifest.backupDirSize = std::stoull(match[1]);
+    }
+    if (std::regex_search(jsonContent, match, SSTDeltaSizeRegex)) {
+        manifest.SSTDeltaSize = std::stoull(match[1]);
+    }
+    if (std::regex_search(jsonContent, match, criticalSectionDurationRegex)) {
+        manifest.criticalSectionDurationMs = std::stod(match[1]);
     }
     if (std::regex_search(jsonContent, match, startDateRegex)) {
         manifest.startDate = match[1];
@@ -149,7 +159,9 @@ BackupManifest BackupManifest::generateFromBackup(
     const std::string& startDate,
     const std::string& completionDate,
     const fs::path& workDir,
-    const fs::path& backupDir
+    const fs::path& backupDir,
+    size_t SSTDeltaSize,
+    double criticalSectionDurationMs
 ) {
     BackupManifest manifest;
 
@@ -165,8 +177,16 @@ BackupManifest BackupManifest::generateFromBackup(
     // Extract MySQL version
     manifest.mysqlVersion = extractMySQLVersion(backupPath);
 
-    // Calculate backup size (includes all files including .rocksdb)
-    manifest.backupSize = Utils::getDirectorySize(backupPath);
+    // Calculate backup directory size
+    fs::path tarPath = workDir / (backupName + ".tar.gz");
+    manifest.backupDirSize = 0;
+    if (fs::exists(tarPath)) {
+        manifest.backupDirSize = Utils::getFileSize(tarPath);
+    }
+
+    // Store SST delta size and critical section duration
+    manifest.SSTDeltaSize = SSTDeltaSize;
+    manifest.criticalSectionDurationMs = criticalSectionDurationMs;
 
     // Collect SST files
     fs::path rocksdbPath = backupPath / ".rocksdb";
