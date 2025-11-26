@@ -151,6 +151,19 @@ BackupResult IncrementalBackup::execute() {
             // Critical section starts
             logger.info("Instance lock acquired");
 
+            // Rotate binlog to establish consistent point
+            if (!executeQuery("FLUSH BINARY LOGS")) {
+                logger.warning("Failed to rotate binary logs - proceeding anyway");
+            } else {
+                logger.info("Binary logs rotated");
+            }
+
+            // Capture binlog position
+            logger.info("Capturing binlog position");
+            if (!captureBinlogPosition(metadata)) {
+                logger.warning("Failed to capture binlog position");
+            }
+
             // Force RocksDB flush and create checkpoint
             if (!createRocksDBCheckpoint(backupPath, rocksdbCheckpointPath)) {
                 result.success = false;
@@ -160,24 +173,11 @@ BackupResult IncrementalBackup::execute() {
                 return result;
             }
 
-            // Rotate binlog to establish consistent point
-            logger.info("Rotating binary logs (FLUSH BINARY LOGS)");
-            if (!executeQuery("FLUSH BINARY LOGS")) {
-                logger.warning("Failed to rotate binary logs - proceeding anyway");
-            } else {
-                logger.info("Binary logs rotated");
-            }
-
             // Capture consistency
             logger.info("Capturing consistency point data");
 
             // Extract RocksDB sequence from checkpoint
             metadata.rocksdbSequence = extractCheckpointSequence(rocksdbCheckpointPath);
-
-            // Capture binlog position
-            if (!captureBinlogPosition(metadata)) {
-                logger.warning("Failed to capture binlog position");
-            }
 
             // Capture InnoDB LSN
             if (!captureInnoDBLSN(metadata)) {
